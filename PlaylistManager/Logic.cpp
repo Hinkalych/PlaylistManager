@@ -3,19 +3,23 @@
 const string PLAYLISTS_FOLDER = "Playlists";
 // Служебная первая строка, по которой файл плейлиста отличается от других .txt
 const string PLAYLIST_HEADER = "type==Playlist";
+// Необязательная вторая строка файла: значение счётчика ID на момент сохранения. Благодаря ей,
+// пока счётчик не исчерпан (не дошёл до MAX_ID), выданные ранее ID не повторяются и после
+// повторной загрузки, даже если их композиции удалены. Если строки нет (файл старый или написан
+// вручную), счётчик вычисляется как наибольший ID из файла плюс 1
+const string NEXT_ID_PREFIX = "nextId==";
 // Ширины столбцов таблицы плейлиста
 const int W_NUM = 3;
 const int W_ID = ID_WIDTH;
 const int W_TITLE = 24;
 const int W_ARTIST = 17;
 const int W_TIME = 8;
-// Наибольшее число композиций в списке уточнения (больше на экран не помещается)
-const int MAX_FOUND_LIST = 20;
 // Назначение:  сообщает, есть ли изменения, не сохранённые в файл.
-// Возвращает:  true – плейлист изменён после последней загрузки или сохранения;
-//              false – изменений нет или плейлист пуст (пустой сохранять нечего).
+// Возвращает:  true – плейлист изменён после последней загрузки или сохранения, в том числе
+//              если все композиции удалены: пустой плейлист тоже нужно сохранить, иначе в файле
+//              останется старое содержимое; false – изменений нет.
 bool hasUnsavedChanges(Playlist& pl) {
-    return pl.modified && pl.head != nullptr;
+    return pl.modified;
 }
 
 //  ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ВЫВОДА
@@ -39,6 +43,12 @@ void showMessage(const string& msg) {
     cout << msg << "\n";
     system("pause");
 }
+// Назначение:  выводит информационное сообщение (не ошибка и не успешное действие):
+//              «плейлист пуст», «изменений нет» и т.п. – и ждёт нажатия клавиши.
+// Параметры:   msg – текст сообщения.
+void showInfo(const string& msg) {
+    showMessage("\n   " + msg);
+}
 // Назначение:  выводит сообщение об ошибке и ждёт нажатия клавиши.
 // Параметры:   msg – текст после слов «Ошибка: ».
 void showError(const string& msg) {
@@ -48,12 +58,13 @@ void showError(const string& msg) {
 void showBackToMenu() {
     showMessage("\n\tВозвращение в главное меню");
 }
-// Назначение:  проверяет, что плейлист не пуст; если пуст – сообщает об этом.
+// Назначение:  проверяет, что плейлист не пуст; если пуст – сообщает об этом
+//              информационным сообщением (это не ошибка работы программы).
 // Параметры:   msg – пояснение после слов «Плейлист пуст.».
 // Возвращает:  true – композиции есть; false – плейлист пуст.
 bool requireTracks(Playlist& pl, const string& msg) {
     if (pl.head) return true;
-    showError("Плейлист пуст. " + msg);
+    showInfo("Плейлист пуст. " + msg);
     return false;
 }
 
@@ -307,15 +318,41 @@ Track* findShortest(Playlist& pl) {
         if (cur->duration < best->duration) best = cur;
     return best;
 }
+// Назначение:  ищет наименьший идентификатор, не занятый композициями плейлиста.
+// Возвращает:  свободный ID; 0 – заняты все идентификаторы от 1 до MAX_ID.
+int findFreeId(Playlist& pl) {
+    // used[id] == true: композиция с таким ID есть в плейлисте
+    vector<bool> used(MAX_ID + 1, false);
+    for (Track* cur = pl.head; cur; cur = cur->next) used[cur->id] = true;
+    for (int id = 1; id <= MAX_ID; id++) {
+        if (!used[id]) return id;
+    }
+    return 0;
+}
+// Назначение:  проверяет, можно ли выдать новой композиции идентификатор.
+// Возвращает:  true – счётчик ещё не дошёл до MAX_ID либо среди ID есть свободный
+//              (композиций меньше MAX_ID); false – все идентификаторы заняты.
+bool hasFreeId(Playlist& pl) {
+    return pl.nextId <= MAX_ID || trackCount(pl) < MAX_ID;
+}
 // Назначение:  создаёт композицию с новым идентификатором; в список она не вставляется.
+//              Пока счётчик не исчерпан, ID выдаются по возрастанию и после удаления
+//              композиции не повторяются. Когда счётчик дошёл до конца (например, в файле есть
+//              ID 999999), берётся наименьший ID, не занятый текущими композициями: такой ID
+//              мог быть выдан раньше и освобождён удалением, ведь выданные ID не запоминаются.
 // Параметры:   title, artist, duration – уже проверенные данные.
-// Возвращает:  новую композицию; nullptr, если свободные идентификаторы закончились.
+// Возвращает:  новую композицию; nullptr, если свободных идентификаторов нет (см. hasFreeId).
 Track* createTrack(Playlist& pl, const string& title, const string& artist, int duration) {
-    if (pl.nextId > MAX_ID) return nullptr;
-    Track* t = new Track(pl.nextId, title, artist, duration);
-    // Выданный идентификатор больше не повторяется, даже если композицию удалят
-    pl.nextId++;
-    return t;
+    int id = pl.nextId;
+    if (id > MAX_ID) {
+        id = findFreeId(pl);
+        if (id == 0) return nullptr;
+    }
+    else {
+        // Пока счётчик не исчерпан, выданный идентификатор не повторяется, даже если композицию удалят
+        pl.nextId++;
+    }
+    return new Track(id, title, artist, duration);
 }
 // Назначение:  вставляет композицию в начало списка.
 // Параметры:   t – отдельная композиция (prev и next будут перезаписаны).
@@ -560,20 +597,36 @@ string getFreeFilename(const string& filename) {
     }
     return name_part + "_" + to_string(counter) + ".txt";
 }
-// Назначение:  проверяет, что файл является файлом плейлиста.
-// Параметры:   filepath – путь к проверяемому файлу.
-// Возвращает:  true – файл открылся и его первая строка равна type==Playlist;
-//              false – не открылся или это другой файл.
-bool isPlaylistFile(const string& filepath) {
+// Назначение:  быстро считает композиции в файле: непустые строки после служебных
+//              (type==Playlist и необязательной nextId==N). Данные не проверяются,
+//              поэтому число приблизительное: файл с ошибками в строках всё равно
+//              будет отклонён при загрузке.
+// Параметры:   filepath – путь к файлу.
+// Возвращает:  число композиций; -1 – файл не открылся или его первая строка не равна
+//              type==Playlist (это не плейлист).
+int countTracksInFile(const string& filepath) {
     ifstream file(filepath);
-    if (!file.is_open()) return false;
-    // Признак типа файла всегда стоит в первой строке, остальное не читаем
-    string firstLine;
-    getline(file, firstLine);
-    file.close();
-    return trim(firstLine) == PLAYLIST_HEADER;
+    if (!file.is_open()) return -1;
+    string line;
+    if (!getline(file, line) || trim(line) != PLAYLIST_HEADER) return -1;
+    int count = 0;
+    while (getline(file, line)) {
+        line = trim(line);
+        if (line.empty() || line.compare(0, NEXT_ID_PREFIX.size(), NEXT_ID_PREFIX) == 0) continue;
+        count++;
+    }
+    return count;
 }
-// Назначение:  собирает список файлов плейлистов в указанной папке.
+// Назначение:  составляет подпись файла для списка: имя и число композиций.
+// Параметры:   file – файл из списка.
+// Возвращает:  строку вида "rock.txt        (композиций: 12)" или "... (не плейлист)".
+string fileLabel(const PlaylistFile& file) {
+    string info = file.count < 0 ? "(не плейлист)" : "(композиций: " + to_string(file.count) + ")";
+    return padText(file.name, 28) + " " + info;
+}
+// Назначение:  собирает список всех .txt файлов в указанной папке. Принадлежность файла
+//              к плейлистам здесь не проверяется: файл без type==Playlist тоже виден
+//              в списке, а при выборе loadPlaylist сообщает, что это не плейлист.
 // Параметры:   folderPath – путь к папке с плейлистами.
 // Возвращает:  список найденных файлов (имя и полный путь); пустой список,
 //              если файлов нет или папку не удалось прочитать.
@@ -593,12 +646,12 @@ vector<PlaylistFile> listPlaylistFiles(const string& folderPath) {
     while (it != end) {
         fs::path entryPath = it->path();
         bool isFile = it->is_regular_file(ec);
-        // Вложенные папки и прочее пропускаем; в список попадают только .txt с type==Playlist
-        if (!ec && isFile && isTxtFile(entryPath.filename().string())
-            && isPlaylistFile(entryPath.string())) {
+        // Вложенные папки и прочее пропускаем; в список попадают все .txt файлы
+        if (!ec && isFile && isTxtFile(entryPath.filename().string())) {
             PlaylistFile file_info;
             file_info.name = entryPath.filename().string();
             file_info.path = playlistFilePath(file_info.name);
+            file_info.count = countTracksInFile(file_info.path);
             files.push_back(file_info);
         }
         ec.clear();
@@ -647,7 +700,7 @@ int findFileByName(Playlist& pl, const vector<PlaylistFile>& files) {
                 "     Уточните, какой из них нужно загрузить.\n");
             cout << "\n ------------ УТОЧНЕНИЕ ФАЙЛА ------------\n";
             for (size_t i = 0; i < indexFile.size(); ++i) {
-                cout << "   " << i + 1 << ". " << files[indexFile[i]].name << endl;
+                cout << "   " << i + 1 << ". " << fileLabel(files[indexFile[i]]) << endl;
             }
             cout << "   0. Назад\n";
             cout << "   > ";
@@ -666,8 +719,8 @@ int findFileByName(Playlist& pl, const vector<PlaylistFile>& files) {
 // Возвращает:  выбранный файл; файл с пустым именем – файлов нет или выбор отменён.
 PlaylistFile chooseFile(Playlist& pl, const vector<PlaylistFile>& files) {
     if (files.empty()) {
-        showError("Файлы не обнаружены");
-        return PlaylistFile{ "", "" };
+        showInfo("Файлы не обнаружены");
+        return PlaylistFile{ "", "", 0 };
     }
     // Больше 8 файлов не помещается на экран вместе с пояснениями
     const int max_files_on_console = 8;
@@ -689,7 +742,7 @@ PlaylistFile chooseFile(Playlist& pl, const vector<PlaylistFile>& files) {
         int left = (int)files.size() - first;
         int files_on_console = left < max_files_on_console ? left : max_files_on_console;
         for (int i = 0; i < files_on_console; i++) {
-            cout << "   " << i + 1 << ". " << files[first + i].name << endl;
+            cout << "   " << i + 1 << ". " << fileLabel(files[first + i]) << endl;
         }
         // Пункты навигации нужны, только если файлы не поместились на одну страницу
         if (too_much_files) {
@@ -733,7 +786,7 @@ PlaylistFile chooseFile(Playlist& pl, const vector<PlaylistFile>& files) {
     } while (file_choice < 0);
     if (file_choice == 0) {
         showMessage("\n\tЗагрузка отменена");
-        return PlaylistFile{ "", "" };
+        return PlaylistFile{ "", "", 0 };
     }
     return files[file_choice - 1];
 }
@@ -757,18 +810,18 @@ bool parseTrackLine(const string& line, int& id, string& title, string& artist,
         start = sep + 1;
     }
     if (fields.size() != 4) {
-        err = "неверное число полей (ожидается 4: id;название;исполнитель;секунды).";
+        err = "неверное число полей (ожидается 4: ID;название;исполнитель;секунды).";
         return false;
     }
     // Проверка id: только цифры, не больше девяти (иначе не поместится в int)
     int idValue = 0;
     if (fields[0].empty() || fields[0].size() > 9 ||
         fields[0].find_first_not_of("0123456789") != string::npos) {
-        err = "id «" + fields[0] + "» - не число.";
+        err = "ID «" + fields[0] + "» - не число.";
         return false;
     }
     if (!parsePositiveInt(fields[0], MAX_ID, idValue)) {
-        err = "id «" + fields[0] + "» - вне диапазона (1-" + to_string(MAX_ID) + ").";
+        err = "ID «" + fields[0] + "» - вне диапазона (1-" + to_string(MAX_ID) + ").";
         return false;
     }
     if (fields[1].empty() || fields[2].empty()) {
@@ -777,6 +830,10 @@ bool parseTrackLine(const string& line, int& id, string& title, string& artist,
     }
     if ((int)fields[1].size() > MAX_TEXT_LEN || (int)fields[2].size() > MAX_TEXT_LEN) {
         err = "слишком длинное название или исполнитель (не более " + to_string(MAX_TEXT_LEN) + " символов).";
+        return false;
+    }
+    if (hasControlChars(fields[1]) || hasControlChars(fields[2])) {
+        err = "в названии или исполнителе есть управляющие символы (например, табуляция).";
         return false;
     }
     int durationValue = 0;
@@ -789,6 +846,27 @@ bool parseTrackLine(const string& line, int& id, string& title, string& artist,
     title = fields[1];
     artist = fields[2];
     duration = durationValue;
+    return true;
+}
+// Назначение:  разбирает вторую строку файла вида nextId==N со счётчиком ID.
+// Параметры:   line  – строка файла без краевых пробелов; начинается с «nextId==»;
+//              value – сюда записывается счётчик;
+//              err   – при ошибке сюда записывается причина.
+// Возвращает:  true – значение верно: целое от 1 до MAX_ID + 1 (MAX_ID + 1 означает,
+//              что счётчик дошёл до конца); false – ошибка (причина в err).
+bool parseNextIdLine(const string& line, int& value, string& err) {
+    string text = trim(line.substr(NEXT_ID_PREFIX.size()));
+    // Не больше девяти цифр: такое число помещается в int
+    if (text.empty() || text.size() > 9 || text.find_first_not_of("0123456789") != string::npos) {
+        err = "значение «" + text + "» после nextId== - не число.";
+        return false;
+    }
+    int number = stoi(text);
+    if (number < 1 || number > MAX_ID + 1) {
+        err = "значение nextId «" + text + "» - вне диапазона (1-" + to_string(MAX_ID + 1) + ").";
+        return false;
+    }
+    value = number;
     return true;
 }
 // Назначение:  заменяет текущий плейлист новым; если текущий не пуст,
@@ -811,7 +889,8 @@ bool replacePlaylist(Playlist& pl, Playlist& fresh) {
     return true;
 }
 // Назначение:  загружает плейлист из файла, выбранного пользователем в папке
-//              с плейлистами. При ошибке в файле текущий плейлист не меняется.
+//              с плейлистами. При ошибке в файле (в том числе при ошибке чтения)
+//              текущий плейлист не меняется. Файл без композиций загружается как пустой плейлист.
 void loadPlaylist(Playlist& pl) {
     // Папка создаётся, если её уже нет, – так же, как при сохранении
     if (!ensurePlaylistsFolder(pl)) return;
@@ -827,8 +906,17 @@ void loadPlaylist(Playlist& pl) {
             continue;
         }
         string line;
-        // Первая строка – служебная, её проверили при построении списка файлов
-        getline(file, line);
+        // Первая строка – служебная. Файл могли изменить после построения списка, поэтому она
+        // проверяется ещё раз: иначе первая строка данных была бы молча принята за служебную
+        if (!getline(file, line) || trim(line) != PLAYLIST_HEADER) {
+            string hint = "первая строка должна быть «" + PLAYLIST_HEADER + "».";
+            // Три байта EF BB BF в начале – признак UTF-8 с BOM: строка выглядит верно, но не совпадает
+            if (line.compare(0, 3, "\xEF\xBB\xBF") == 0)
+                hint += "\n   Файл сохранён в UTF-8 с BOM, нужна кодировка ANSI (1251).";
+            showError("файл «" + playlistFile.name + "» не является файлом плейлиста:\n   " + hint
+                + "\n   Текущий плейлист не изменён.");
+            continue;
+        }
         // Новый плейлист строится отдельно: текущий остаётся целым,
         // пока файл не прочитан без ошибок и замена не подтверждена
         Playlist fresh = { nullptr, nullptr, 1, false, true };
@@ -840,12 +928,34 @@ void loadPlaylist(Playlist& pl) {
             lineNum++;
             line = trim(line);
             if (line.empty()) continue;
+            // Вторая строка файла может хранить счётчик ID; в других местах такая строка – ошибка
+            if (lineNum == 2 && line.compare(0, NEXT_ID_PREFIX.size(), NEXT_ID_PREFIX) == 0) {
+                int savedNextId = 0;
+                string nextErr;
+                if (!parseNextIdLine(line, savedNextId, nextErr)) {
+                    freePlaylist(fresh);
+                    invalid = true;
+                    showError("в файле «" + playlistFile.name + "», строка 2: " + nextErr
+                        + "\n   Текущий плейлист не изменён.");
+                    break;
+                }
+                fresh.nextId = savedNextId;
+                continue;
+            }
             int id = 0;
             int duration = 0;
             string title, artist, err;
-            bool ok = parseTrackLine(line, id, title, artist, duration, err);
+            bool ok = true;
+            // Файл в UTF-8 нельзя читать как 1251: названия превратятся в бессмысленный набор символов
+            if (looksLikeUtf8(line)) {
+                err = "текст похож на UTF-8, а нужна кодировка ANSI (1251).";
+                ok = false;
+            }
+            else {
+                ok = parseTrackLine(line, id, title, artist, duration, err);
+            }
             if (ok && used[id]) {
-                err = "id «" + formatId(id) + "» повторяется.";
+                err = "ID «" + formatId(id) + "» повторяется.";
                 ok = false;
             }
             if (!ok) {
@@ -858,18 +968,25 @@ void loadPlaylist(Playlist& pl) {
             }
             used[id] = true;
             insertAtTail(fresh, new Track(id, title, artist, duration));
-            // Следующий свободный id – на единицу больше наибольшего из файла
+            // Счётчик не может быть меньше наибольшего ID из файла плюс 1: иначе выдался бы занятый ID
             if (id >= fresh.nextId) fresh.nextId = id + 1;
         }
+        // Цикл мог закончиться не концом файла, а ошибкой чтения: тогда прочитана лишь часть
+        // композиций, и такой плейлист принимать нельзя. При нормальном завершении поток дошёл
+        // до конца файла (eof); состояние проверяется до close(), которое его сбрасывает
+        bool readError = !invalid && (file.bad() || !file.eof());
         file.close();
-    if (invalid) continue;
-        if (!fresh.head) {
-            showError("Файл не содержит данных");
+        if (invalid) continue;
+        if (readError) {
+            freePlaylist(fresh);
+            showError("не удалось прочитать файл «" + playlistFile.name + "» до конца (после строки "
+                + to_string(lineNum) + ").\n   Текущий плейлист не изменён.");
             continue;
         }
+        // Файл без композиций допустим: так хранится плейлист, из которого удалили всё
         int loaded = trackCount(fresh);
         if (!replacePlaylist(pl, fresh)) {
-            showMessage("\n   Плейлист не изменён");
+            showInfo("Плейлист не изменён");
             return;
         }
         // Плейлист совпадает с файлом – несохранённых изменений нет
@@ -905,12 +1022,15 @@ string saveScreenHeader() {
         + playlistsFolderText();
 }
 // Назначение:  сохраняет плейлист в файл в папке с плейлистами: первая строка –
-//              type==Playlist, затем каждая композиция на отдельной строке.
+//              type==Playlist, вторая – счётчик ID (nextId==N), затем каждая композиция
+//              на отдельной строке. Пустой плейлист, из которого всё удалили, тоже сохраняется.
 //              Если файл уже есть, предлагает перезаписать его или сохранить под новым именем.
 // Возвращает:  true – плейлист записан в файл; false – сохранение отменено
 //              пользователем или файл записать не удалось.
 bool savePlaylist(Playlist& pl) {
-    if (!requireTracks(pl, "Нет данных для сохранения.")) return false;
+    // Пустой плейлист сохраняется, только если он опустел после изменений (все композиции удалены):
+    // иначе в файле осталось бы старое содержимое. Если же в плейлисте ничего не менялось, сохранять нечего
+    if (!pl.modified && !requireTracks(pl, "Нет данных для сохранения.")) return false;
     if (!ensurePlaylistsFolder(pl)) return false;
     string filename;
     // Имя запрашивается, пока не будет введено допустимое или exit
@@ -933,25 +1053,47 @@ bool savePlaylist(Playlist& pl) {
     // не завершит программу с ошибкой «слишком длинное имя»
     if (pathExists(playlistFilePath(filename))) {
         string alt = getFreeFilename(filename);
-        // Прерванный ввод даёт 0 – отмену
-        int choice = askChoice(pl, "\n Файл «" + filename + "» уже существует.\n"
-            "   1. Перезаписать\n"
-            "   2. Сохранить как «" + alt + "»\n"
-            "   0. Отмена\n   > ", 2, saveScreenHeader());
-        if (choice == 0) {
-            showMessage("\n\tСохранение отменено");
-            return false;
+        // Файл без type==Playlist – не плейлист (чужой текстовый файл): его перезапись
+        // требует отдельного подтверждения, чтобы случайно не стереть чужие данные
+        bool foreign = (countTracksInFile(playlistFilePath(filename)) < 0);
+        string warning = foreign
+            ? "   Внимание: этот файл не является плейлистом, его содержимое будет потеряно.\n"
+            : "";
+        // Вопрос повторяется, если пользователь отказался перезаписывать чужой файл
+        while (true) {
+            // Прерванный ввод даёт 0 – отмену
+            int choice = askChoice(pl, "\n Файл «" + filename + "» уже существует.\n" + warning +
+                "   1. Перезаписать\n"
+                "   2. Сохранить как «" + alt + "»\n"
+                "   0. Отмена\n   > ", 2, saveScreenHeader());
+            if (choice == 0) {
+                showMessage("\n\tСохранение отменено");
+                return false;
+            }
+            if (choice == 2) {
+                filename = alt;
+                break;
+            }
+            if (!foreign || askYesNo(pl, " Файл «" + filename + "» не является плейлистом.\n"
+                " Его содержимое будет безвозвратно утеряно. Продолжить?", saveScreenHeader()))
+                break;
         }
-        if (choice == 2) filename = alt;
     }
     string filepath = playlistFilePath(filename);
-    ofstream fout(filepath);
+    // Запись идёт во временный файл рядом с настоящим (расширение .tmp, в списке загрузки его нет).
+    // Настоящий файл заменяется только после успешной записи, поэтому при любой ошибке
+    // его прежнее содержимое остаётся нетронутым. Остатки прерванной записи
+    // (например, при аварийном завершении) перезаписываются при следующем сохранении
+    string tmpPath = filepath + ".tmp";
+    ofstream fout(tmpPath);
     if (!fout.is_open()) {
         showError("Не удалось создать файл «" + filename + "»");
         return false;
     }
     // По служебной строке программа при загрузке отличает свои файлы от других .txt
     fout << PLAYLIST_HEADER << '\n';
+    // Счётчик ID сохраняется, чтобы после загрузки ID удалённых композиций не выдавались повторно
+    fout << NEXT_ID_PREFIX << formatId(pl.nextId) << '\n';
     // Каждая композиция – отдельная строка: id;название;исполнитель;секунды
     for (Track* cur = pl.head; cur; cur = cur->next) {
         fout << formatId(cur->id) << ';' << cur->title << ';' << cur->artist << ';'
@@ -959,19 +1101,31 @@ bool savePlaylist(Playlist& pl) {
     }
     // Ошибка записи (например, нет места на диске) видна только после close()
     fout.close();
+    // Функции filesystem с кодом ошибки не бросают исключений
+    error_code ec;
     if (!fout) {
-        showError("не удалось записать файл «" + filename + "»");
+        filesystem::remove(tmpPath, ec);
+        showError("не удалось записать файл «" + filename + "». Прежний файл не изменён.");
+        return false;
+    }
+    // Замена настоящего файла готовым временным: временное имя при этом исчезает.
+    // Если файл занят другой программой, замена не удастся – прежнее содержимое останется
+    filesystem::rename(tmpPath, filepath, ec);
+    if (ec) {
+        filesystem::remove(tmpPath, ec);
+        showError("не удалось заменить файл «" + filename + "» (возможно, он открыт в другой программе).\n"
+            "   Прежний файл не изменён.");
         return false;
     }
     // Плейлист совпадает с файлом – несохранённых изменений нет
     pl.modified = false;
-    showMessage("\n\tПлейлист сохранён в файл «" + filename + "»");
+    showMessage("\n\tПлейлист сохранён в файл «" + filename + "»\n\tПолный путь: " + filepath);
     return true;
 }
 
 //      ПОКАЗ ПЛЕЙЛИСТА
 
-// Назначение:  кратко описывает композицию: "id | название - исполнитель, время".
+// Назначение:  кратко описывает композицию: "ID | название - исполнитель, время".
 //              Длинные тексты обрезаются только при выводе.
 string trackSummary(Track* t) {
     return formatId(t->id) + " | " + cutText(t->title, 30) + " - " + cutText(t->artist, 30)
@@ -979,7 +1133,7 @@ string trackSummary(Track* t) {
 }
 // Назначение:  описывает выбранную композицию вместе с её позицией в списке.
 string describeTrack(Playlist& pl, Track* t) {
-    return "Выбрана: позиция " + to_string(trackPosition(pl, t)) + " | " + trackSummary(t);
+    return "Выбрана: номер " + to_string(trackPosition(pl, t)) + " | " + trackSummary(t);
 }
 // Назначение:  выводит одну строку таблицы плейлиста.
 // Параметры:   t      – композиция;
@@ -1056,11 +1210,48 @@ void showStatistics(Playlist& pl) {
 
 //      ВВОД ДАННЫХ КОМПОЗИЦИИ
 
+// Назначение:  проверяет, есть ли в тексте управляющие символы (табуляция и т.п.):
+//              они ломают выравнивание таблицы.
+// Параметры:   s – проверяемый текст.
+// Возвращает:  true – управляющие символы есть; false – нет.
+bool hasControlChars(const string& s) {
+    for (unsigned char c : s) {
+        if (c < 32 || c == 127) return true;
+    }
+    return false;
+}
+// Назначение:  проверяет, что текст выглядит как UTF-8: есть не-ASCII байты, и все они
+//              образуют корректные последовательности. Настоящий текст в кодировке 1251
+//              почти никогда так не выглядит, поэтому это признак файла в UTF-8.
+// Параметры:   s – проверяемая строка.
+// Возвращает:  true – похоже на UTF-8; false – нет (в том числе для чистого ASCII).
+bool looksLikeUtf8(const string& s) {
+    bool found = false;
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) { i++; continue; }
+        // Число байт продолжения зависит от первого байта символа
+        int extra;
+        if (c >= 0xC2 && c <= 0xDF) extra = 1;
+        else if (c >= 0xE0 && c <= 0xEF) extra = 2;
+        else if (c >= 0xF0 && c <= 0xF4) extra = 3;
+        else return false;
+        if (i + extra >= s.size()) return false;
+        for (int k = 1; k <= extra; k++) {
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80) return false;
+        }
+        found = true;
+        i += extra + 1;
+    }
+    return found;
+}
 // Назначение:  проверяет название или исполнителя.
 // Параметры:   value     – проверяемый текст;
 //              fieldName – название поля для сообщения («название», «исполнитель»);
 //              err       – при ошибке сюда записывается причина.
-// Возвращает:  true – текст верен; false – пуст, содержит ';' или слишком длинный.
+// Возвращает:  true – текст верен; false – пуст, содержит ';' или управляющие символы
+//              либо слишком длинный.
 bool checkText(const string& value, const string& fieldName, string& err) {
     if (value.empty()) {
         err = fieldName + " не может быть пустым.";
@@ -1068,6 +1259,10 @@ bool checkText(const string& value, const string& fieldName, string& err) {
     }
     if (value.find(';') != string::npos) {
         err = "в тексте нельзя использовать символ «;» (он разделяет поля в файле).";
+        return false;
+    }
+    if (hasControlChars(value)) {
+        err = "в тексте нельзя использовать управляющие символы (например, табуляцию).";
         return false;
     }
     if ((int)value.size() > MAX_TEXT_LEN) {
@@ -1157,8 +1352,8 @@ void addTracksUI(Playlist& pl, int where) {
     // Сколько композиций добавлено за это посещение пункта
     int added = 0;
     while (true) {
-        if (pl.nextId > MAX_ID) {
-            showError("не хватает свободных id (максимум " + to_string(MAX_ID) + ").");
+        if (!hasFreeId(pl)) {
+            showError("не хватает свободных ID (максимум " + to_string(MAX_ID) + ").");
             break;
         }
         string entered = " Композиция " + to_string(added + 1) + ".\n";
@@ -1177,8 +1372,8 @@ void addTracksUI(Playlist& pl, int where) {
 // Назначение:  добавляет одну композицию после выбранной пользователем.
 void addAfterUI(Playlist& pl) {
     if (!requireTracks(pl, "Сначала добавьте композицию в начало или в конец.")) return;
-    if (pl.nextId > MAX_ID) {
-        showError("не хватает свободных id (максимум " + to_string(MAX_ID) + ").");
+    if (!hasFreeId(pl)) {
+        showError("не хватает свободных ID (максимум " + to_string(MAX_ID) + ").");
         return;
     }
     Track* chosen = chooseTrack(pl, "\n     Добавление композиции после выбранной.\n"
@@ -1194,34 +1389,71 @@ void addAfterUI(Playlist& pl) {
     string title, artist;
     int duration = 0;
     if (!inputTrackFields(pl, header, entered, title, artist, duration)) {
-        showMessage("\n   Композиция не добавлена");
+        showInfo("Композиция не добавлена");
         return;
     }
     Track* t = createTrack(pl, title, artist, duration);
     insertAfter(pl, chosen, t);
     pl.modified = true;
-    showMessage("\n\tКомпозиция добавлена на позицию " + to_string(trackPosition(pl, t)));
+    showMessage("\n\tКомпозиция добавлена, номер: " + to_string(trackPosition(pl, t)));
 }
 
 //      ВЫБОР И ИЗМЕНЕНИЕ КОМПОЗИЦИИ
 
-// Назначение:  даёт выбрать одну из нескольких найденных композиций.
-// Параметры:   found – найденные композиции (не больше MAX_FOUND_LIST).
+// Назначение:  даёт выбрать одну из нескольких найденных композиций. Если их больше восьми,
+//              список выводится постранично (по 8 на странице), как список файлов.
+// Параметры:   found – найденные композиции в порядке плейлиста.
 // Возвращает:  выбранную композицию; nullptr – отмена.
 Track* pickFromFound(const vector<Track*>& found) {
+    // Столько же строк на странице, как в списке файлов
+    const int per_page = 8;
+    int total = (int)found.size();
+    bool paged = (total > per_page);
+    // Деление с округлением вверх: неполная последняя страница тоже считается
+    int pages = (total + per_page - 1) / per_page;
+    int page = 0;
+    // Номер композиции в полном списке; -1 – ошибка ввода, -2 – смена страницы
     int choice;
     do {
         printScreenHeader("\n     Найдено несколько композиций. Уточните, какую выбрать.\n");
         cout << "\n ------------ УТОЧНЕНИЕ КОМПОЗИЦИИ ------------\n";
-        for (size_t i = 0; i < found.size(); ++i) {
-            cout << "   " << i + 1 << ". " << trackSummary(found[i]) << endl;
+        // Композиции текущей страницы: на последней их может быть меньше восьми
+        int first = page * per_page;
+        int left = total - first;
+        int on_page = left < per_page ? left : per_page;
+        for (int i = 0; i < on_page; ++i) {
+            cout << "   " << i + 1 << ". " << trackSummary(found[first + i]) << endl;
+        }
+        // Пункты навигации нужны, только если композиции не поместились на одну страницу
+        if (paged) {
+            cout << "      --- страница " << page + 1 << " из " << pages << " ---" << endl;
+            cout << "   " << per_page + 1 << ". Следующая страница" << endl;
+            cout << "   " << per_page + 2 << ". Предыдущая страница" << endl;
         }
         cout << "   0. Назад\n";
         cout << "   > ";
-        choice = getMenuChoice((int)found.size());
+        int max_choice = paged ? per_page + 2 : on_page;
+        choice = getMenuChoice(max_choice);
+        // Страницы листаются по кругу: после последней снова идёт первая
+        if (paged && choice == per_page + 1) {
+            page = (page + 1) % pages;
+            choice = -2;
+        }
+        else if (paged && choice == per_page + 2) {
+            page = (page + pages - 1) % pages;
+            choice = -2;
+        }
+        // Номер больше числа композиций на странице – такого пункта нет
+        else if (choice > on_page) {
+            choice = -1;
+        }
+        // Номер на странице переводится в номер в полном списке
+        else if (choice > 0) {
+            choice += first;
+        }
         if (choice == -1)
-            showError("введите целое число от 0 до " + to_string(found.size()) + ".");
-    } while (choice == -1);
+            showError("введите целое число от 0 до " + to_string(max_choice) + ".");
+    } while (choice < 0);
     if (choice == 0) return nullptr;
     return found[choice - 1];
 }
@@ -1234,7 +1466,7 @@ Track* chooseTrack(Playlist& pl, const string& header) {
         redrawScreen(pl, header, true, nullptr);
         cout << "\n ------------ ВЫБОР КОМПОЗИЦИИ ------------\n";
         cout << "   1. По номеру в списке\n";
-        cout << "   2. По id\n";
+        cout << "   2. По ID\n";
         cout << "   3. По части названия\n";
         cout << "   0. Назад\n";
         cout << "   > ";
@@ -1250,7 +1482,7 @@ Track* chooseTrack(Playlist& pl, const string& header) {
             if (mode == BY_POSITION)
                 cout << "\n Введите номер композиции (1-" << total << ", 0 - отмена): ";
             else if (mode == BY_ID)
-                cout << "\n Введите id композиции (0 - отмена): ";
+                cout << "\n Введите ID композиции (0 - отмена): ";
             else
                 cout << "\n Введите часть названия (exit - отмена): ";
             string query;
@@ -1266,7 +1498,7 @@ Track* chooseTrack(Playlist& pl, const string& header) {
                 continue;
             }
             if (mode == BY_ID && !parsePositiveInt(query, MAX_ID, number)) {
-                showError("id должен быть целым числом от 1 до " + to_string(MAX_ID) + ".");
+                showError("ID должен быть целым числом от 1 до " + to_string(MAX_ID) + ".");
                 continue;
             }
             if (mode == BY_TITLE && query.empty()) {
@@ -1276,15 +1508,11 @@ Track* chooseTrack(Playlist& pl, const string& header) {
             vector<Track*> found;
             int count = findTracks(pl, mode, number, query, found);
             if (count == 0) {
-                if (mode == BY_ID) showError("Композиция с id " + formatId(number) + " не найдена.");
+                if (mode == BY_ID) showError("Композиция с ID " + formatId(number) + " не найдена.");
                 else               showError("Композиции с таким названием не найдены.");
                 continue;
             }
             if (count == 1) return found[0];
-            if (count > MAX_FOUND_LIST) {
-                showError("Найдено слишком много композиций (" + to_string(count) + "). Уточните запрос.");
-                continue;
-            }
             Track* picked = pickFromFound(found);
             if (picked) return picked;
         break;
@@ -1352,22 +1580,22 @@ bool deleteTrackUI(Playlist& pl, Track* t, const string& header) {
 void moveTrackUI(Playlist& pl, Track* t, const string& header) {
     int count = trackCount(pl);
     if (count < 2) {
-        showMessage("\n   Перемещать нечего: в плейлисте меньше двух композиций");
+        showInfo("Перемещать нечего: в плейлисте меньше двух композиций");
         return;
     }
     int current = trackPosition(pl, t);
     // 0 или прерванный ввод – отмена перемещения
-    int newPos = askChoice(pl, "\n Композиция сейчас на позиции " + to_string(current) + ".\n"
-        " Введите новую позицию (1-" + to_string(count) + ", 0 - отмена): ",
+    int newPos = askChoice(pl, "\n Композиция сейчас под номером " + to_string(current) + ".\n"
+        " Введите новый номер (1-" + to_string(count) + ", 0 - отмена): ",
         count, header, true, t);
     if (newPos == 0) return;
     if (newPos == current) {
-        showMessage("\n   Композиция уже стоит на позиции " + to_string(current) + ". Изменений нет");
+        showInfo("Композиция уже стоит под номером " + to_string(current) + ". Изменений нет");
         return;
     }
     moveTrack(pl, t, newPos);
     pl.modified = true;
-    showMessage("\n\tКомпозиция перемещена на позицию " + to_string(newPos));
+    showMessage("\n\tКомпозиция перемещена, новый номер: " + to_string(newPos));
 }
 // Назначение:  меню операций над выбранной композицией: редактирование, удаление,
 //              перемещение. Повторяется, пока пользователь не введёт 0
@@ -1383,7 +1611,7 @@ void trackOperationsMenu(Playlist& pl, Track* t) {
         cout << "\n ------------ ОПЕРАЦИИ НАД КОМПОЗИЦИЕЙ ------------\n";
         cout << "   1. Редактировать данные\n";
         cout << "   2. Удалить\n";
-        cout << "   3. Переместить на другую позицию\n";
+        cout << "   3. Переместить на другой номер\n";
         cout << "   0. Назад\n";
         cout << "   > ";
         int choice = getMenuChoice(3);
@@ -1403,7 +1631,7 @@ void trackOperationsMenu(Playlist& pl, Track* t) {
             if (deleteTrackUI(pl, t, header)) exit_menu = true;
             break;
         case 3:
-            moveTrackUI(pl, t, "\n     Перемещение композиции на другую позицию.\n");
+            moveTrackUI(pl, t, "\n     Перемещение композиции на другой номер.\n");
             break;
         default: break;
         }
@@ -1443,7 +1671,7 @@ void sortPlaylistUI(Playlist& pl, bool descending) {
     string direction = descending ? "по убыванию" : "по возрастанию";
     // Уже упорядоченный плейлист не сортируем и не спрашиваем подтверждения
     if (isSortedByTitle(pl, descending)) {
-        showMessage("\n   Плейлист уже упорядочен " + direction + ". Изменений нет");
+        showInfo("Плейлист уже упорядочен " + direction + ". Изменений нет");
         return;
     }
     // Прежний порядок после сортировки не восстановить, поэтому нужно подтверждение
@@ -1459,7 +1687,7 @@ void sortPlaylistUI(Playlist& pl, bool descending) {
 void sortMenu(Playlist& pl) {
     if (!requireTracks(pl, "Данных для сортировки нет.")) return;
     if (trackCount(pl) < 2) {
-        showError("Сортировать нечего: в плейлисте меньше двух композиций.");
+        showInfo("Сортировать нечего: в плейлисте меньше двух композиций.");
         return;
     }
     bool exit_sort = false;

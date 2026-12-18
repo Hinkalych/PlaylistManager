@@ -42,7 +42,7 @@ struct Track {
 struct Playlist {
 	Track* head;		// первая композиция; nullptr – плейлист пуст
 	Track* tail;		// последняя композиция
-	int nextId;		// следующий свободный идентификатор (уже выданные не повторяются)
+	int nextId;		// следующий идентификатор: выдаются по возрастанию и, пока счётчик не исчерпан, не повторяются (счётчик хранится в файле)
 	bool modified;		// есть изменения, не сохранённые в файл
 	bool folderOk;		// папка Playlists доступна: файлы можно загружать и сохранять
 };
@@ -50,6 +50,7 @@ struct Playlist {
 struct PlaylistFile {
 	string name;	// имя файла для показа пользователю
 	string path;	// полный путь к файлу в папке с плейлистами
+	int count;	// число композиций в файле; -1 – файл не является плейлистом
 };
 
 //		ВЫВОД И ПАУЗЫ (Logic.cpp)
@@ -61,6 +62,7 @@ string playlistsFolderText();
 // Сообщение с ожиданием нажатия клавиши
 void showMessage(const string& msg);
 // Сообщение «Ошибка: ...» с ожиданием нажатия клавиши
+void showInfo(const string& msg);
 void showError(const string& msg);
 // Сообщение о возврате в главное меню с ожиданием нажатия клавиши
 void showBackToMenu();
@@ -125,6 +127,10 @@ long long totalDuration(Playlist& pl);
 Track* findLongest(Playlist& pl);
 // Самая короткая композиция (при равенстве – первая); nullptr для пустого списка
 Track* findShortest(Playlist& pl);
+// Наименьший ID, не занятый композициями; 0 – свободных нет
+int findFreeId(Playlist& pl);
+// Можно ли выдать новой композиции идентификатор
+bool hasFreeId(Playlist& pl);
 // Создание композиции с новым идентификатором (в список не вставляется)
 Track* createTrack(Playlist& pl, const string& title, const string& artist, int duration);
 // Вставка в начало списка
@@ -137,7 +143,7 @@ void insertAfter(Playlist& pl, Track* pos, Track* t);
 void unlink(Playlist& pl, Track* t);
 // Удаление композиции из списка и из памяти
 void deleteTrack(Playlist& pl, Track* t);
-// Перемещение композиции на позицию newPos (1..количество)
+// Перемещение композиции на номер newPos (1..количество)
 void moveTrack(Playlist& pl, Track* t, int newPos);
 // Освобождение памяти всего списка; плейлист становится пустым
 void freePlaylist(Playlist& pl);
@@ -170,8 +176,10 @@ bool isTxtFile(const string& name);
 string withTxtExtension(const string& name);
 // Свободное имя файла: имя_1.txt, имя_2.txt ...
 string getFreeFilename(const string& filename);
-// Является ли файл файлом плейлиста (первая строка type==Playlist)
-bool isPlaylistFile(const string& filepath);
+// Число композиций в файле плейлиста; -1 – файл не открылся или не является плейлистом
+int countTracksInFile(const string& filepath);
+// Подпись файла в списке: имя и число композиций
+string fileLabel(const PlaylistFile& file);
 // Список файлов плейлистов в папке
 vector<PlaylistFile> listPlaylistFiles(const string& folderPath);
 // Поиск файла по части имени; номер в списке, считая с 1, или 0 – отмена
@@ -180,6 +188,8 @@ int findFileByName(Playlist& pl, const vector<PlaylistFile>& files);
 PlaylistFile chooseFile(Playlist& pl, const vector<PlaylistFile>& files);
 // Разбор строки файла id;название;исполнитель;секунды; при ошибке в err – причина
 bool parseTrackLine(const string& line, int& id, string& title, string& artist, int& duration, string& err);
+// Разбор строки nextId==N со счётчиком ID; при ошибке в err – причина
+bool parseNextIdLine(const string& line, int& value, string& err);
 // Замена текущего плейлиста новым с подтверждением
 bool replacePlaylist(Playlist& pl, Playlist& fresh);
 // Загрузка плейлиста из файла
@@ -193,9 +203,9 @@ bool savePlaylist(Playlist& pl);
 
 //		ПОКАЗ (Logic.cpp)
 
-// Краткое описание композиции: id | название - исполнитель, время
+// Краткое описание композиции: ID | название - исполнитель, время
 string trackSummary(Track* t);
-// Описание выбранной композиции вместе с её позицией
+// Описание выбранной композиции вместе с её номером
 string describeTrack(Playlist& pl, Track* t);
 // Строка таблицы
 void printTrackRow(Track* t, int number);
@@ -208,6 +218,10 @@ void showStatistics(Playlist& pl);
 
 //		ДОБАВЛЕНИЕ И ИЗМЕНЕНИЕ (Logic.cpp)
 
+// Есть ли в тексте управляющие символы (табуляция и т.п.)
+bool hasControlChars(const string& s);
+// Похоже ли содержимое строки на UTF-8 (признак файла не в кодировке 1251)
+bool looksLikeUtf8(const string& s);
 // Проверка текста названия или исполнителя; при ошибке в err – причина
 bool checkText(const string& value, const string& fieldName, string& err);
 // Экран ввода: заголовок, плейлист и уже введённые поля
@@ -227,13 +241,13 @@ void addTracksUI(Playlist& pl, int where);
 void addAfterUI(Playlist& pl);
 // Выбор композиции по номеру, id или части названия; nullptr – отмена
 Track* chooseTrack(Playlist& pl, const string& header);
-// Выбор одной композиции из нескольких найденных; nullptr – отмена
+// Выбор одной композиции из нескольких найденных (постранично); nullptr – отмена
 Track* pickFromFound(const vector<Track*>& found);
 // Редактирование полей выбранной композиции
 void editTrackUI(Playlist& pl, Track* t, const string& header);
 // Удаление выбранной композиции с подтверждением; true – удалена
 bool deleteTrackUI(Playlist& pl, Track* t, const string& header);
-// Перемещение выбранной композиции на другую позицию
+// Перемещение выбранной композиции на другой номер
 void moveTrackUI(Playlist& pl, Track* t, const string& header);
 // Меню операций над выбранной композицией
 void trackOperationsMenu(Playlist& pl, Track* t);

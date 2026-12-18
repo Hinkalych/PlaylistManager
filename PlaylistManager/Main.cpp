@@ -98,7 +98,7 @@ void fileMenu(Playlist& pl) {
 
 		cout << "\n ------------ РАБОТА С ФАЙЛОМ ------------\n";
 		cout << "   1. Загрузить из файла\n";
-		cout << "   2. Сохранить\n";
+		cout << "   2. Сохранить в файл\n";
 		cout << "   0. Назад\n";
 		cout << "   > ";
 		int choice = getMenuChoice(2);
